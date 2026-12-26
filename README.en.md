@@ -13,7 +13,9 @@ English | [日本語](README.md)
 
 When implementation details leak into requirements, physical table definitions creep into high-level design, or a domain concept is renamed across phases ("Member" in SRS, "User" in design, "Customer" in tests), specifications and code drift apart.
 
-`seihon` (正本, "canonical source of truth") addresses both axes:
+In Japanese AI-generated specifications, LLMs routinely mistranslate "SSOT" into the stiff buzzword *seihon* (正本), polluting the team's Ubiquitous Language. `seihon` takes that AI-ism ironically—to banish it by providing what a real specification standard ought to be.
+
+`seihon` addresses both axes:
 
 - **Vertical axis (Granularity boundaries)**: Defines what belongs in each engineering document, what must stay out, and what passes to the next phase across 21 document types (13 Waterfall, 6 Agile, 2 methodology-agnostic).
 - **Horizontal axis (Ubiquitous Language)**: Provides a shared `glossary` document type and a deterministic checker (`check_glossary.py`) that extracts deprecated synonyms from your glossary and detects terminology drift in other documents.
