@@ -10,15 +10,17 @@
 ソフトウェア開発の工程ドキュメントを適切な粒度と統一された用語で作成するための標準ライブラリと、Agent Skillの実装です。
 要件定義に実装手順が混ざったり、基本設計の「会員」がテスト仕様で「顧客」に言い換えられたりすると、仕様とコードの対応が崩れます。
 `seihon`は工程ごとに記載する範囲を区切る粒度標準と、ユビキタス言語に基づく用語集チェックを組み合わせ、はみ出した記述や言い換えを検出します。
-
 AIがSSOT（Single Source of Truth）を直訳してドキュメントへ書き散らかす「正本」という言葉自体が、現場のユビキタス言語を脅かす良くない表現です。
 そのAI語録の「正本」を駆逐するための、真のあるべき姿としてあえて`seihon`と名付けました。
 
 ## 何ができるか
 
 - **工程ごとの粒度境界（縦の軸）**: ウォーターフォール13種・アジャイル6種・共通2種の計21文書について、記載する内容・記載しない内容・次の工程へ渡す内容を定めています。
-- **ユビキタス言語の一貫性（横の軸）**: 共通の用語集（`glossary`）に統一する正式な用語（正名）と非推奨の同義語を定義しておくと、他の工程ドキュメントへの同義語混入を機械で検出できます。
-- **機械判定と質的判定の二層チェック**: 日英・別名見出しに対応したPythonチェッカーで見出し欠落・禁止語・要件に紐付かない孤立要素・同義語を検出し、文脈判断が必要な観点はルーブリックで点検します。
+- **ユビキタス言語の一貫性（横の軸）**: 共通の用語集（`glossary`）に統一する正式な用語（正名）と非推奨の同義語を定義しておくと、コンテキスト境界を保ちつつ他の工程ドキュメントへの同義語混入を機械で検出できます。
+- **機械判定と質的判定の二層チェック・対外文体検疫**: Pythonチェッカーで見出し欠落・禁止語・要件に紐付かない孤立要素・同義語に加え、客先提出前の口語や文体混在（`--tone`）も検出し、文脈判断が必要な観点はルーブリックで点検します。
+- **仕様とコードの追跡（`trace`）**: 仕様書の定義IDとコード側の`@seihon:`アンカーを索引化し、コード変更時に影響を受ける仕様箇所を自動で抽出します。
+- **非破壊退避と事実骨格の逆引き（`retire`・`reverse`）**: 古い仕様書を同階層の`old/`へ退避理由と相対リンク再計算付きで保存でき、コードやGit履歴から仕様更新用の事実骨格JSONを抽出できます。
+- **専用ローカル閲覧アプリ（`serve`）**: Python標準ライブラリのみで動作する読取専用のローカル閲覧アプリを起動し、21種別アイコン付きの階層ツリー・追跡状態・`old/`退避履歴をブラウザで一覧できます。
 
 ## 導入方法
 
@@ -34,7 +36,7 @@ npx skills add MaryCache/seihon -g
 
 ### 手元のCLIとして導入する
 
-チェッカーはPython 3.10以上の標準ライブラリだけで動作するため、追加パッケージのインストールは不要です。
+CLIとローカル閲覧アプリはすべてPython 3.10以上の標準ライブラリだけで動作するため、追加パッケージのインストールは不要です。
 
 ```bash
 git clone https://github.com/MaryCache/seihon.git
@@ -50,17 +52,25 @@ cd seihon
 
 ### コマンドラインから検査する
 
-一括チェッカーの`check_doc.py`に文書パスと`doc_type`を渡すと、必須見出し・禁止語・トレーサビリティ表をまとめて検査します。
+統合CLIの`seihon_cli.py`から検査・コード追跡・退避・ローカル閲覧アプリ起動を実行でき、基本的な文書検査は後方互換の`check_doc.py`でも実行できます。
 
 ```bash
-# 基本の一括チェック
+# 基本の一括チェック（後方互換）
 python3 skills/seihon/scripts/check_doc.py path/to/doc.md srs
 
-# ユビキタス言語定義（用語集）と連動したチェック（JSON出力）
-python3 skills/seihon/scripts/check_doc.py path/to/doc.md srs --glossary path/to/glossary.md --json
+# 用語集・コンテキスト指定と対外文体検疫（JSON出力）
+python3 skills/seihon/scripts/seihon_cli.py check path/to/doc.md srs --glossary path/to/glossary.md --context 公開 --tone --json
+
+# コード追跡索引の構築と差分影響抽出
+python3 skills/seihon/scripts/seihon_cli.py trace build . --json
+python3 skills/seihon/scripts/seihon_cli.py trace diff . --json
+
+# 古い仕様書の非破壊退避と専用ローカル閲覧アプリの起動
+python3 skills/seihon/scripts/seihon_cli.py retire docs/srs.md --reason "認証方式を変更したため" --json
+python3 skills/seihon/scripts/seihon_cli.py serve . --port 8780
 ```
 
-終了コードは全件通過または判定見送り（`skipped`）で0、逸脱を1件以上検出したときに1、引数不正で2を返すため、CIで判定見送りも検出したい場合は`--json`出力の各検査結果を確認してください。
+`check_doc.py`と`seihon_cli.py check`の終了コードは全件通過または判定見送り（`skipped`）で0、逸脱を1件以上検出したときに1、引数不正で2を返すため、CIで判定見送りも検出したい場合は`--json`出力の各検査結果を確認してください。
 `skipped`は未定義の`doc_type`やトレーサビリティ表を持たない文書などで機械判定を見送った状態であり、合格（`pass`）とは異なります。
 また、機械判定を通過した場合でも、抽象度の混入など文脈判断が必要な観点は`skills/seihon/rubric/<doc_type>.md`で併せて確認してください。
 
@@ -94,28 +104,29 @@ python3 skills/seihon/scripts/check_doc.py path/to/doc.md srs --glossary path/to
 
 ## 仕組みとディレクトリ構成
 
-ライブラリは原則（`principles/`）、レシピ（`waterfall/`・`agile/`・`common/`）、判定（`scripts/`と`rubric/`）の3層で構成しています。
+ライブラリは原則（`principles/`）、レシピ（`waterfall/`・`agile/`・`common/`）、判定（`scripts/`と`rubric/`）、および専用ローカル閲覧アプリ（`viewer/`）で構成しています。
 原則は`principles/`にまとめ、各レシピやルーブリックから参照します。
 
 ```text
 seihon/
 ├── skills/seihon/
 │   ├── SKILL.md              Agent Skill本体（8KB未満のハブ）
-│   ├── references/           21 doc_typeの索引表
+│   ├── references/           21 doc_typeの索引表とv2契約仕様
 │   ├── principles/           手法非依存の原則と責務対照表
 │   ├── waterfall/            ウォーターフォールのレシピ
 │   ├── agile/                アジャイルのレシピ
 │   ├── common/               共通レシピ（implementation-plan・glossary）
-│   ├── rubric/               質的判定ルーブリック
-│   └── scripts/              機械判定チェッカー（check_doc.py等）とスキーマ・語彙定義
-├── tests/                    チェッカーのテストとfixture
+│   ├── rubric/               質的判定ルーブリック（21種＋対外文体）
+│   ├── scripts/              機械判定・追跡・退避・逆引き・文体検疫CLI
+│   └── viewer/               読取専用ローカル閲覧アプリ（HTTPサーバー＋UI）
+├── tests/                    チェッカーと閲覧アプリのテスト・fixture
 ├── assets/                   ブランドロゴ
 ├── CONTRIBUTING.md           原則変更時の同期手順
 └── LICENSE                   MIT License
 ```
 
 原則やスキーマを変更する際の同期手順は[CONTRIBUTING.md](CONTRIBUTING.md)にまとめています。
-チェッカーのテストはpytestで実行できます。
+チェッカーやローカル閲覧アプリのテストはpytestで実行できます。
 
 ```bash
 python3 -m pytest tests/

@@ -1,8 +1,8 @@
 ---
 name: seihon
 description: |
-  開発工程ドキュメント（要件定義・基本設計・詳細設計・テスト仕様・Design Doc・ADR・RFC・PR-FAQ・実装計画・ユビキタス言語定義）の粒度境界と用語一貫性を標準に沿って生成・逸脱チェックするスキル（正本 / seihon）。
-  使用: 「設計書を書いて」「要件定義のテンプレート」「このドキュメントの粒度をチェックして」「ユビキタス言語の用語集を作って」「seihonで検査して」「/seihon」、"write a design doc", "check document granularity"。
+  開発工程ドキュメント（要件定義・基本設計・詳細設計・テスト仕様・Design Doc・ADR・RFC・PR-FAQ・実装計画・ユビキタス言語定義）の粒度境界・用語一貫性・コード追跡・退避履歴・対外文体検疫・ローカル閲覧を標準に沿って扱うスキル（seihon）。
+  使用: 「設計書を書いて」「要件定義のテンプレート」「このドキュメントの粒度をチェックして」「用語集を作って」「コードと仕様のズレを追跡して」「古い仕様書を退避して」「seihonで検査して」「/seihon」、"write a design doc", "check document granularity"。
   除外: 単なる文章校正（→ yomiyasu・tsuzuri）／コードレビュー（→ coding-principles）／ADRの採番と内容評価（→ architecture-decision-records）／完成物の多観点レビュー（→ review-handoff）。
 ---
 
@@ -37,14 +37,19 @@ description: |
 
 機械判定（決定論的）と質的判定（ルーブリック）の二層で検査する。
 
-### 1. 機械判定（一括 CLI）
+### 1. 機械判定（一括 CLI・統合 v2 CLI）
 
 ```bash
-python3 "<このスキルのフォルダ>/scripts/check_doc.py" <markdown_path> <doc_type>
-python3 "<このスキルのフォルダ>/scripts/check_doc.py" <markdown_path> <doc_type> --glossary <glossary_path> --json
+python3 "<このスキルのフォルダ>/scripts/check_doc.py" <markdown_path> <doc_type> [--glossary <glossary_path>] [--context <name>] [--json]
+python3 "<このスキルのフォルダ>/scripts/seihon_cli.py" check <markdown_path> <doc_type> [--glossary <path>] [--context <name>] [--tone] [--json]
+python3 "<このスキルのフォルダ>/scripts/seihon_cli.py" trace build <root> [--json]
+python3 "<このスキルのフォルダ>/scripts/seihon_cli.py" trace diff <root> [--update-baseline] [--json]
+python3 "<このスキルのフォルダ>/scripts/seihon_cli.py" retire <doc_path...> --reason <text> [--replace-with <path>] [--json]
+python3 "<このスキルのフォルダ>/scripts/seihon_cli.py" reverse <doc_path> <doc_type> [--context-log <path>] [--out <path>] [--json]
+python3 "<このスキルのフォルダ>/scripts/seihon_cli.py" serve [<project_root>] [--port 8780] [--registry <path>]
 ```
 
-`check_doc.py` は次の4つをまとめて実行し、終了コード `0`（全件 pass/skipped）・`1`（1件以上の deviation）・`2`（引数エラー）を返す。個別スクリプト（`check_headings.py`・`check_vocabulary.py`・`check_traceability.py`・`check_glossary.py`）の単独実行にも対応する。
+`check_doc.py` は既存後方互換の一括チェッカー（`headings`・`vocabulary`・`traceability`・`glossary`）であり、終了コード `0`（全件 pass/skipped）・`1`（1件以上の deviation）・`2`（引数エラー）を返す。v2 統合 CLI `seihon_cli.py` はこれに対外文体検疫（`--tone`・`rubric/client-submission.md`）・コード追跡（`trace`）・`old/` 非破壊退避（`retire`）・3層証拠束抽出（`reverse`）・専用ローカル閲覧アプリ（`serve`）を加える。詳細な契約とセキュリティ境界は [references/v2-contracts.md](references/v2-contracts.md) を参照する。
 
 | チェック項目 | 検出する対象 | 挙動の前提 |
 |---|---|---|

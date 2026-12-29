@@ -460,3 +460,181 @@ def test_implementation_plan_recipe_body_traceability_not_deviation():
     result = ct.check(str(Path(__file__).resolve().parents[2] / "common" / "implementation-plan.md"), "implementation-plan")
     assert result["status"] in ("pass", "skipped")
 
+
+# --- v2 回帰テスト: コード参照列除外・3段優先順・曖昧複数候補時の skipped ---
+
+def test_code_column_excluded_for_taiou_code_and_requirement_id(tmp_path):
+    """「要素 | 対応コード | 対応要件 ID」で対応コード列に釣られず空セル孤立要素を検出する。"""
+    doc = tmp_path / "design.md"
+    doc.write_text(
+        "# 外部設計\n\n"
+        "## トレーサビリティ\n\n"
+        "| 要素 | 対応コード | 対応要件 ID |\n"
+        "|---|---|---|\n"
+        "| 受注登録画面 | `src/order.py:register` | FR-01 |\n"
+        "| 謎の隠し機能 | `src/secret.py:run` |  |\n",
+        encoding="utf-8",
+    )
+    result = ct.check(str(doc), "external-design")
+    assert result["status"] == "deviation"
+    assert [o["element"] for o in result["orphans"]] == ["謎の隠し機能"]
+
+
+def test_code_column_excluded_for_taiou_impl_and_upper_req_id(tmp_path):
+    """「要素 | 対応実装 | 上位要求 ID」で対応実装列を除外し上位要求 ID の空セルを検出する。"""
+    doc = tmp_path / "srs.md"
+    doc.write_text(
+        "# SRS\n\n"
+        "## トレーサビリティ\n\n"
+        "| 要素 | 対応実装 | 上位要求 ID |\n"
+        "|---|---|---|\n"
+        "| FR-01 | `src/a.py` | BIZ-01 |\n"
+        "| FR-02 | `src/b.py` | - |\n",
+        encoding="utf-8",
+    )
+    result = ct.check(str(doc), "srs")
+    assert result["status"] == "deviation"
+    assert [o["element"] for o in result["orphans"]] == ["FR-02"]
+
+
+def test_code_anchor_and_english_code_columns_excluded():
+    """コードアンカー・実装箇所・code・implementation の各見出しが除外され要件列が選ばれる。"""
+    assert ct.select_id_column(["要素", "コードアンカー", "対応要件 ID"]) == 2
+    assert ct.select_id_column(["要素", "実装箇所", "上位要求 ID"]) == 2
+    assert ct.select_id_column(["Element", "Code Reference", "Requirement ID"]) == 2
+    assert ct.select_id_column(["Element", "Implementation", "Trace ID"]) == 2
+
+
+def test_priority_group1_beats_generic_taiou():
+    """既知の要求ID系見出し（Group 1）が汎用「対応」（Group 2）より優先される。"""
+    header = ["要素", "対応部署", "対応要件 ID", "備考"]
+    assert ct.select_id_column(header) == 2
+
+
+def test_ambiguous_same_priority_group_returns_skipped_with_candidates(tmp_path):
+    """同一優先グループ内で複数候補が残る場合は先頭採用せず skipped(ambiguous_id_column) を返す。"""
+    doc = tmp_path / "ambiguous.md"
+    doc.write_text(
+        "# 設計\n\n"
+        "## トレーサビリティ\n\n"
+        "| 要素 | 対応要件 ID | 上位要求 ID |\n"
+        "|---|---|---|\n"
+        "| 機能A | FR-01 |  |\n",
+        encoding="utf-8",
+    )
+    result = ct.check(str(doc), "external-design")
+    assert result["status"] == "skipped"
+    assert result["reason"] == "ambiguous_id_column"
+    assert result["candidates"] == ["対応要件 ID", "上位要求 ID"]
+    assert result["orphans"] == []
+
+
+def test_ambiguous_generic_taiou_group_returns_skipped(tmp_path):
+    """汎用「対応」グループ（Group 2）内の複数候補も曖昧として skipped を返す。"""
+    doc = tmp_path / "ambiguous_taiou.md"
+    doc.write_text(
+        "# 設計\n\n"
+        "## トレーサビリティ\n\n"
+        "| 要素 | 対応画面 | 対応帳票 |\n"
+        "|---|---|---|\n"
+        "| 機能A | S-01 |  |\n",
+        encoding="utf-8",
+    )
+    result = ct.check(str(doc), "external-design")
+    assert result["status"] == "skipped"
+    assert result["reason"] == "ambiguous_id_column"
+    assert result["candidates"] == ["対応画面", "対応帳票"]
+    assert ct.select_id_column(["要素", "対応画面", "対応帳票"]) is None
+
+
+def test_traceability_table_continues_past_empty_dash_and_separator_like_rows(tmp_path):
+    """M-30: 表本体途中の空セル行・ハイフン行・区切り形行で打ち切らず後続の孤立要素を検出する。"""
+    for label, mid_row in (
+        ("empty_cells", "| | | |"),
+        ("dash_cells", "| - | - | - |"),
+        ("sep_like", "|---|---|---|"),
+    ):
+        doc = tmp_path / f"trace_{label}.md"
+        doc.write_text(
+            "# 設計\n\n"
+            "## トレーサビリティ\n\n"
+            "| 要素 | 対応コード | 対応要件 ID |\n"
+            "|---|---|---|\n"
+            "| OK | a.py | A-1 |\n"
+            f"{mid_row}\n"
+            "| Missing | b.py | |\n",
+            encoding="utf-8",
+        )
+        result = ct.check(str(doc), "design-doc")
+        assert result["status"] == "deviation", label
+        elements = [o["element"] for o in result["orphans"]]
+        assert "Missing" in elements, label
+        assert "OK" not in elements, label
+
+
+def test_traceability_section_closed_by_empty_atx_and_setext_headings(tmp_path):
+    """空のATX見出し（`##`）やSetext見出し（`---`）でトレーサビリティ節が終了し、後続の表を誤検査しない。"""
+    for label, sep_heading in (("empty_atx", "##"), ("setext_h2", "付録\n---")):
+        doc = tmp_path / f"close_{label}.md"
+        doc.write_text(
+            "# 設計\n\n"
+            "## トレーサビリティ\n\n"
+            "| 要素 | 対応要件 ID |\n"
+            "|---|---|\n"
+            "| OK | A-1 |\n\n"
+            f"{sep_heading}\n\n"
+            "| 要素 | 対応要件 ID |\n"
+            "|---|---|\n"
+            "| 外側の未記入 | |\n",
+            encoding="utf-8",
+        )
+        result = ct.check(str(doc), "design-doc")
+        assert result["status"] == "pass", label
+        assert result["orphans"] == [], label
+
+
+def test_traceability_section_survives_hr_after_ref_def_or_preceding_table(tmp_path):
+    """M-33: トレーサビリティ節内の参照定義（単一行/複数行）や先行表直後の水平線 `---` で節が誤終了しない。"""
+    for label, prefix_block in (
+        ("single_ref_hr", "[ref]: https://example.com\n---"),
+        ("multiline_ref_hr", "[ref]:\n  https://example.com\n---"),
+        ("ref_title_hr", '[ref]: https://example.com\n  "Title"\n---'),
+        ("preceding_table_hr", "| 補足 | 内容 |\n|---|---|\n| メモ | あり |\n---"),
+    ):
+        doc = tmp_path / f"m33_{label}.md"
+        doc.write_text(
+            "## Context\n\n"
+            "## Non-Goals\n\n"
+            "## トレーサビリティ\n\n"
+            f"{prefix_block}\n\n"
+            "| 要素 | 対応コード | 対応要件 ID |\n"
+            "|---|---|---|\n"
+            "| X | a.py | |\n",
+            encoding="utf-8",
+        )
+        result = ct.check(str(doc), "design-doc")
+        assert result["status"] == "deviation", label
+        assert [o["element"] for o in result["orphans"]] == ["X"], label
+
+
+def test_traceability_table_with_omitted_leading_pipe_and_trailing_pipe(tmp_path):
+    """M-36: 左端パイプを省略し右端パイプを残した GFM 表でも孤立要素を検出する。"""
+    doc = tmp_path / "m36_leading_pipe_omitted.md"
+    doc.write_text(
+        "## Context\n\n"
+        "## Non-Goals\n\n"
+        "## トレーサビリティ\n\n"
+        "要素 | 対応コード | 対応要件 ID |\n"
+        "|---|---|---|\n"
+        "| X | x.py | |\n",
+        encoding="utf-8",
+    )
+    result = ct.check(str(doc), "design-doc")
+    assert result["status"] == "deviation"
+    assert [o["element"] for o in result["orphans"]] == ["X"]
+
+
+
+
+
+

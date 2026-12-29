@@ -25,7 +25,7 @@ import check_traceability
 import check_vocabulary
 
 
-def run_all(md_path, doc_type, glossary_path=None):
+def run_all(md_path, doc_type, glossary_path=None, context=None):
     """全チェッカーを実行し、統合結果辞書を返す。"""
     checks = {
         "headings": check_headings.check(md_path, doc_type),
@@ -33,7 +33,7 @@ def run_all(md_path, doc_type, glossary_path=None):
         "traceability": check_traceability.check(md_path, doc_type),
     }
     if glossary_path:
-        checks["glossary"] = check_glossary.check(md_path, glossary_path)
+        checks["glossary"] = check_glossary.check(md_path, glossary_path, context=context)
 
     statuses = [c.get("status") for c in checks.values()]
     if "deviation" in statuses:
@@ -81,6 +81,7 @@ def main(argv=None):
     parser.add_argument("markdown_path", help="検査対象の Markdown ファイルパス")
     parser.add_argument("doc_type", help="文書種別（例: srs, design-doc, adr, glossary）")
     parser.add_argument("--glossary", default=None, help="ユビキタス言語定義（用語集）の Markdown パス")
+    parser.add_argument("--context", default=None, help="用語集照合時の対象コンテキスト名（例: 公開, 会員管理）")
     parser.add_argument("--json", action="store_true", dest="as_json", help="結果を JSON 形式で出力する")
 
     try:
@@ -88,7 +89,7 @@ def main(argv=None):
     except SystemExit as e:
         return 2 if e.code != 0 else 0
 
-    result = run_all(args.markdown_path, args.doc_type, args.glossary)
+    result = run_all(args.markdown_path, args.doc_type, args.glossary, context=args.context)
     if args.as_json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:

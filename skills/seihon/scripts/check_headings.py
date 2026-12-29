@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 SCHEMA_DIR = Path(__file__).resolve().parent / "schema"
+_SAFE_DOC_TYPE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 _FENCE_RE = re.compile(r'```.*?```', re.DOTALL)
 # H2〜H6 をセクション見出しとして抽出する（H1 文書タイトルへの誤マッチ＝デコイ化を防ぐ）。
 # 水平空白 [ \t]+ を使い、空見出し直後の本文行を誤って取り込まない。
@@ -25,10 +26,16 @@ def extract_headings(md_text):
 
 def load_schema(doc_type):
     """doc_type の必須見出しスキーマを読む。無ければ None（fail-open のトリガ）。"""
-    path = SCHEMA_DIR / f"{doc_type}.json"
-    if not path.exists():
+    if not isinstance(doc_type, str) or not _SAFE_DOC_TYPE_RE.match(doc_type):
         return None
-    return json.loads(path.read_text(encoding="utf-8"))
+    schema_root = SCHEMA_DIR.resolve()
+    path = (schema_root / f"{doc_type}.json").resolve()
+    if not path.is_relative_to(schema_root) or path.is_symlink() or not path.is_file():
+        return None
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(data, dict):
+        raise ValueError(f"schema root must be JSON object: {doc_type}")
+    return data
 
 
 def _normalize_requirement(entry):
@@ -81,18 +88,22 @@ def find_missing(headings, required):
 def check(md_path, doc_type):
     try:
         schema = load_schema(doc_type)
-    except json.JSONDecodeError as e:
+    except (json.JSONDecodeError, ValueError, OSError) as e:
         return {"doc_type": doc_type, "status": "skipped",
                 "reason": f"invalid schema json: {e} (fail-open)", "missing": []}
     if schema is None:
         return {"doc_type": doc_type, "status": "skipped",
                 "reason": "no schema (fail-open)", "missing": []}
     try:
-        text = Path(md_path).read_text(encoding="utf-8")
+        text = Path(md_path).read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError) as e:
         return {"doc_type": doc_type, "status": "skipped",
                 "reason": f"read error: {e} (fail-open)", "missing": []}
-    missing = find_missing(extract_headings(text), schema.get("required_headings", []))
+    required = schema.get("required_headings", [])
+    if not isinstance(required, list):
+        return {"doc_type": doc_type, "status": "skipped",
+                "reason": "invalid schema required_headings (fail-open)", "missing": []}
+    missing = find_missing(extract_headings(text), required)
     return {"doc_type": doc_type, "status": "deviation" if missing else "pass",
             "missing": missing}
 

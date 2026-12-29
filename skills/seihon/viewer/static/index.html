@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>seihon — ドキュメント閲覧</title>
+  <link rel="stylesheet" href="/static/tokens.css">
+  <link rel="stylesheet" href="/static/app.css">
+  <script type="module" src="/static/app.js"></script>
+</head>
+<body data-theme="light" data-view="active">
+  <!-- Z1: 左アイコンレール（64px・最奥のすりガラス列） -->
+  <nav class="rail" aria-label="主要切替">
+    <button type="button" id="btn-projects" class="rail-btn" aria-haspopup="dialog" aria-label="プロジェクト切替" data-hint="プロジェクト切替" data-hint-kbd="P"></button>
+    <span class="rail-sep" aria-hidden="true"></span>
+    <button type="button" id="btn-view-active" class="rail-btn" aria-current="true" aria-label="現行ドキュメント" data-hint="現行ドキュメント" data-hint-kbd="1"></button>
+    <button type="button" id="btn-view-history" class="rail-btn" aria-current="false" aria-label="退避履歴（old/）" data-hint="退避履歴（old/）" data-hint-kbd="2"></button>
+    <span class="rail-sp" aria-hidden="true"></span>
+    <button type="button" id="btn-refresh" class="rail-btn" aria-label="再読込" data-hint="再読込" data-hint-kbd="R"></button>
+    <button type="button" id="btn-theme" class="rail-btn" aria-pressed="false" aria-label="テーマ切替" data-hint="ライト／ダーク切替" data-hint-kbd="T"></button>
+    <button type="button" id="btn-detail-toggle" class="rail-btn" aria-expanded="true" aria-label="構造インスペクタ開閉" data-hint="構造インスペクタ開閉" data-hint-kbd="]"></button>
+  </nav>
+
+  <!-- Z2: 階層・種別サイドバー（Z1 へ 18px 重なる積層カード） -->
+  <aside class="side" id="sidebar" aria-label="ドキュメント階層">
+    <header class="side-head">
+      <div class="brand-wrap" id="brand-slot"></div>
+      <button type="button" id="project-trigger" class="project-btn" aria-haspopup="dialog" data-hint="プロジェクトを切り替える">
+        <span class="project-btn-body">
+          <span class="project-name" id="project-name">読込中…</span>
+          <span class="project-counts" id="project-counts" aria-live="polite"></span>
+        </span>
+        <span class="project-chevron" id="project-chevron" aria-hidden="true"></span>
+      </button>
+      <div class="mode-bar" role="tablist" aria-label="現行と退避履歴の切替">
+        <button type="button" id="tab-active" role="tab" aria-selected="true" class="mode-tab">
+          <span>現行</span>
+          <span class="num" id="count-active">0</span>
+        </button>
+        <button type="button" id="tab-history" role="tab" aria-selected="false" class="mode-tab mode-tab-old">
+          <span>old/ 履歴</span>
+          <span class="num" id="count-history">0</span>
+        </button>
+      </div>
+      <div class="search-box">
+        <span class="search-ic" id="search-ic" aria-hidden="true"></span>
+        <label class="sr-only" for="search-input">ドキュメントを検索</label>
+        <input id="search-input" type="search" autocomplete="off" spellcheck="false" placeholder="題名・パス・種別で絞込（/）">
+      </div>
+      <div class="method-bar" role="group" aria-label="手法フィルタ">
+        <button type="button" class="method-btn" data-method="all" aria-pressed="true">すべて</button>
+        <button type="button" class="method-btn" data-method="waterfall" aria-pressed="false">WF</button>
+        <button type="button" class="method-btn" data-method="agile" aria-pressed="false">Agile</button>
+        <button type="button" class="method-btn" data-method="common" aria-pressed="false">Common</button>
+      </div>
+    </header>
+
+    <div class="side-scroll" id="nav-list" role="region" aria-label="文書一覧"></div>
+
+    <footer class="side-foot" id="side-foot" hidden></footer>
+  </aside>
+
+  <!-- Z3 + Z4: 中央本文紙面と右構造インスペクタ -->
+  <div class="desk">
+    <!-- 狭幅端末向けの軽量トップ操作帯（デスクトップでは非表示） -->
+    <header class="mobile-bar" aria-label="モバイル操作">
+      <button type="button" id="btn-mobile-side" class="mbar-btn" aria-expanded="false">一覧</button>
+      <span class="mbar-title" id="mobile-title">seihon</span>
+      <button type="button" id="btn-mobile-theme" class="mbar-btn" aria-label="テーマ切替">テーマ</button>
+      <button type="button" id="btn-mobile-detail" class="mbar-btn" aria-expanded="false">構造</button>
+    </header>
+
+    <div class="set">
+      <!-- Z3: 本文紙面ペイン（Z2 へ 18px 重なる最前面の紙面） -->
+      <main class="paper" id="paper" tabindex="-1">
+        <div class="paper-inner">
+          <div class="doc-meta-bar" id="doc-meta-bar">
+            <span class="doc-meta-icon" id="doc-meta-icon" aria-hidden="true"></span>
+            <span class="doc-meta-type" id="doc-meta-type">—</span>
+            <span class="doc-meta-code" id="doc-meta-code" hidden></span>
+            <span class="doc-meta-state" id="doc-meta-state"></span>
+            <span class="doc-meta-path" id="doc-meta-path"></span>
+          </div>
+
+          <!-- old/ 退避文書のみ表示する高コントラスト退避理由カード -->
+          <section class="retired-banner" id="retired-banner" aria-label="退避済み文書の情報" hidden>
+            <div class="retired-head">
+              <div class="retired-meta-group">
+                <span class="retired-badge" id="retired-badge">退避済み（old/）</span>
+                <span class="retired-gen" id="retired-gen"></span>
+                <span class="retired-date" id="retired-date"></span>
+              </div>
+              <button type="button" class="retired-parent-btn" id="retired-parent-btn" hidden>現行版を開く</button>
+            </div>
+            <div class="retired-reasons-wrap">
+              <h2 class="retired-subhead">陳腐化・退避理由</h2>
+              <ul class="retired-reasons" id="retired-reasons"></ul>
+            </div>
+          </section>
+
+          <article class="doc-body" id="doc-body" aria-live="polite">
+            <p class="empty-msg">左の一覧からドキュメントを選択すると本文を表示します。</p>
+          </article>
+        </div>
+      </main>
+
+      <!-- Z4: 右構造・追跡インスペクタ（12px 空けて並ぶ折りたたみ可能カード） -->
+      <aside class="detail" id="detail" aria-label="構造と追跡情報">
+        <div class="detail-head">
+          <h2>構造インスペクタ</h2>
+          <button type="button" id="btn-detail-close" class="ibtn" aria-label="インスペクタを閉じる" data-hint="インスペクタを閉じる" data-hint-kbd="]"></button>
+        </div>
+
+        <section class="detail-sec" aria-labelledby="sec-toc-title">
+          <div class="sec-head">
+            <h3 id="sec-toc-title">見出し目次</h3>
+            <span class="num" id="count-toc">0</span>
+          </div>
+          <nav class="card-list" id="toc-list" aria-label="見出し一覧"></nav>
+        </section>
+
+        <section class="detail-sec" aria-labelledby="sec-trace-title">
+          <div class="sec-head">
+            <h3 id="sec-trace-title">定義ID・コード対応</h3>
+            <span class="num" id="count-defs">0</span>
+          </div>
+          <div class="card-list" id="trace-list"></div>
+        </section>
+
+        <section class="detail-sec" aria-labelledby="sec-history-title">
+          <div class="sec-head">
+            <h3 id="sec-history-title">退避世代（old/）</h3>
+            <span class="num" id="count-doc-history">0</span>
+          </div>
+          <div class="card-list" id="doc-history-list"></div>
+        </section>
+      </aside>
+    </div>
+  </div>
+
+  <!-- Z5: プロジェクト切替ダイアログ（top-layer <dialog>） -->
+  <dialog class="projects-dialog" id="projects-dialog" aria-labelledby="projects-dialog-title">
+    <div class="dlg-head">
+      <h2 id="projects-dialog-title">プロジェクト切替</h2>
+      <button type="button" id="btn-dialog-close" class="ibtn" aria-label="閉じる" data-hint="閉じる" data-hint-kbd="Esc"></button>
+    </div>
+    <p class="dlg-desc">閲覧対象プロジェクトを選択すると、現行ツリーと <code>old/</code> 退避履歴を切り替えます。</p>
+    <ul class="dlg-list" id="projects-list"></ul>
+  </dialog>
+
+  <div class="sr-only" id="live-status" role="status" aria-live="polite"></div>
+</body>
+</html>

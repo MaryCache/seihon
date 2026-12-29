@@ -14,8 +14,9 @@ import re
 import sys
 from pathlib import Path
 
-_FENCE_RE = re.compile(r'```.*?```', re.DOTALL)
-_INLINE_CODE_RE = re.compile(r'`[^`\n]+`')
+_FENCE_RE = re.compile(r'```.*?```|~~~.*?~~~', re.DOTALL)
+_HTML_COMMENT_RE = re.compile(r'<!--.*?-->', re.DOTALL)
+_INLINE_CODE_RE = re.compile(r'(`+)(?!`)[^\n]*?(?<!`)\1(?!`)')
 _MD_LINK_TARGET_RE = re.compile(r'\]\([^)\n]+\)')
 _HEADING_RE = re.compile(r'^(#{2,6})[ \t]+(.+?)[ \t]*$')
 _ANY_HEADING_LINE_RE = re.compile(r'^#{1,6}[ \t]+')
@@ -37,8 +38,9 @@ _EMPTY_TOKENS = {"", "-", "—", "ー", "/", "n/a", "none", "なし", "無し", 
 
 
 def strip_code_blocks_preserving_lines(md_text):
-    """行番号を保ったままコードフェンス(``` ... ```)の中身を空行へ置換する。"""
-    return _FENCE_RE.sub(lambda m: "\n" * m.group(0).count("\n"), md_text)
+    """行番号を保ったままコードフェンス（``` / ~~~）と HTML コメントの中身を空行へ置換する。"""
+    no_fence = _FENCE_RE.sub(lambda m: "\n" * m.group(0).count("\n"), md_text)
+    return _HTML_COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), no_fence)
 
 
 def _split_row(line):
@@ -133,6 +135,18 @@ def _select_columns(header):
     return canonical_idx, avoid_idx, context_idx
 
 
+_SPLIT_CONTEXT_RE = re.compile(r'[,，、/／・|;；]+')
+
+
+def _context_matches(row_ctx: str, target_ctx: str) -> bool:
+    """コンテキスト列を区切り記号で分割し、各トークンの完全一致で判定する（公開 vs 非公開の誤一致防止）。"""
+    tokens = [
+        tok.strip().strip("`").strip("「」\"'（）()").lower()
+        for tok in _SPLIT_CONTEXT_RE.split(row_ctx)
+    ]
+    return any(tok == target_ctx for tok in tokens if tok)
+
+
 def parse_glossary_rules(glossary_text, context=None):
     """用語集 Markdown から [{"canonical": str, "avoid": str}] の一覧を抽出する。"""
     cleaned = strip_code_blocks_preserving_lines(glossary_text)
@@ -154,7 +168,9 @@ def parse_glossary_rules(glossary_text, context=None):
             if canonical_idx >= len(cells) or avoid_idx >= len(cells):
                 continue
             row_ctx = cells[context_idx].strip().lower() if (context_idx is not None and context_idx < len(cells)) else ""
-            if target_ctx and row_ctx and target_ctx not in row_ctx:
+            if row_ctx in _EMPTY_TOKENS:
+                row_ctx = ""
+            if target_ctx and row_ctx and not _context_matches(row_ctx, target_ctx):
                 continue
             canonical = cells[canonical_idx].strip().strip("`")
             raw_avoid = cells[avoid_idx].strip()
@@ -172,10 +188,10 @@ def parse_glossary_rules(glossary_text, context=None):
             avoid = token.strip().strip("`").strip("「」\"'")
             if not avoid or avoid.lower() in _EMPTY_TOKENS:
                 continue
-            # いずれかの行で正名として定義されている語は、コンテキスト未指定時は一律禁止から外す
+            # 対象範囲内の行で正名として定義されている語は禁止対象から外す
             if avoid.lower() == canonical.lower():
                 continue
-            if not target_ctx and avoid.lower() in all_canonicals:
+            if avoid.lower() in all_canonicals:
                 continue
             key = (canonical.lower(), avoid.lower())
             if key not in seen:
@@ -231,14 +247,14 @@ def check(md_path, glossary_path, context=None):
     except OSError:
         pass
     try:
-        glossary_text = glossary.read_text(encoding="utf-8")
+        glossary_text = glossary.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError) as e:
         return {"status": "skipped", "reason": f"glossary read error: {e} (fail-open)", "hits": []}
     rules = parse_glossary_rules(glossary_text, context=context)
     if not rules:
         return {"status": "skipped", "reason": "no avoid terms found in glossary (fail-open)", "hits": []}
     try:
-        target_text = target.read_text(encoding="utf-8")
+        target_text = target.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError) as e:
         return {"status": "skipped", "reason": f"read error: {e} (fail-open)", "hits": []}
     hits = find_hits(target_text, rules)

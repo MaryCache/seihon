@@ -30,12 +30,26 @@ from pathlib import Path
 # 除去対象外。トレーサビリティ表は ``` 三連フェンスを規約とする前提で十分。
 _FENCE_RE = re.compile(r'```.*?```', re.DOTALL)
 
-# H2〜H6 の見出し行を捉える（H1 タイトルへの誤マッチを防ぐ）。
-_HEADING_RE = re.compile(r'^(#{2,6})[ \t]+(.+?)[ \t]*$')
+# CommonMark §4.2: H1〜H6 の ATX 見出し（0〜3 空白字下げ・空本文見出し `##` を含む）を捉える。
+_HEADING_RE = re.compile(r'^ {0,3}(#{1,6})(?:[ \t]+(.*?)|[ \t]*)$')
+# CommonMark §4.3: Setext 見出し下線（`===` = H1、`---` = H2）
+_SETEXT_UNDERLINE_RE = re.compile(r'^ {0,3}(=+|-+)[ \t]*$')
 
-# markdown 表の区切り行（`|---|---|` / `| :--- | ---: |` 等）。ヘッダ直下のこの行で
-# 表の開始を確定する。セルは空白とハイフン・コロンのみで構成される。
-_SEPARATOR_RE = re.compile(r'^\s*\|?[\s:|-]+\|[\s:|-]*$')
+# GFM §4.10: 表ヘッダ直後の区切り行セル（1個以上のハイフンと任意の両端コロン）
+_DELIMITER_CELL_RE = re.compile(r"^:?-+:?$")
+
+# GFM §4.10: 表本体を終了させる別ブロック構造の開始（ATX見出し・引用・テーマ区切り・リスト・HTMLブロック）
+_GFM_TABLE_BREAK_RE = re.compile(
+    r"^ {0,3}(?:"
+    r"#{1,6}(?:[ \t]|$)"
+    r"|>"
+    r"|(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$"
+    r"|(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)"
+    r"|<!|<\?"
+    r"|</?(?:pre|script|style|textarea|address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[ \t/?>]|$)"
+    r")",
+    re.IGNORECASE,
+)
 
 # 空欄（=孤立）とみなす「無し」記号の集合。各種ダッシュ（ハイフン/全角長音/em ダッシュ/
 # 全角ハイフンマイナス/半角カナ長音）とスラッシュ・N/A。「横断」等の記入済みは含めない。
@@ -45,15 +59,41 @@ _EMPTY_TOKENS = {"", "-", "—", "ー", "/", "n/a", "none", "なし", "無し", 
 # トレーサビリティ節として認識する見出しのキーワード（大小無視・スキーマの alias と同期）
 _TRACE_SECTION_KEYWORDS = ("トレーサビリティ", "traceability", "トレース", "追跡性")
 
-# ID 列として認識するヘッダキーワード（優先度順・第1列は常に主語として除外）
+# ID 列として認識するヘッダキーワード（3段優先順・第1列は常に主語として除外）
+# Group 1（既知の要求ID系見出し）> Group 2（汎用「対応」）> Group 3（汎用「requirement」）
 _ID_COL_PRIORITY_GROUPS = (
+    (
+        "対応要件",
+        "対応要求",
+        "上位要求",
+        "要件 id",
+        "要求 id",
+        "requirement id",
+        "req id",
+        "story id",
+        "design id",
+        "trace id",
+    ),
     ("対応",),
-    ("上位要求",),
-    ("requirement id", "req id", "story id", "design id", "trace id"),
     ("requirement",),
 )
-# 説明・概要列を ID 列と誤認しないための除外語
-_NON_ID_COL_KEYWORDS = ("description", "desc", "summary", "detail", "note", "説明", "概要", "備考")
+# 説明・概要列およびコード参照列を要件ID列と誤認しないための除外語
+_NON_ID_COL_KEYWORDS = (
+    "description",
+    "desc",
+    "summary",
+    "detail",
+    "note",
+    "説明",
+    "概要",
+    "備考",
+    "コードアンカー",
+    "対応コード",
+    "対応実装",
+    "実装箇所",
+    "code",
+    "implementation",
+)
 
 
 def strip_code_blocks(md_text):
@@ -61,47 +101,262 @@ def strip_code_blocks(md_text):
     return _FENCE_RE.sub(lambda m: "\n" * m.group(0).count("\n"), md_text)
 
 
-def find_traceability_section(md_text):
-    """「トレーサビリティ」を含む `## ` 見出しから次の同レベル以上の見出しまでを返す。
+def _consume_md_link_ref_def(lines, start_idx):
+    """CommonMark §4.7 のリンク参照定義（単一行・複数行）を消費し、次行インデックスを返す。"""
+    n = len(lines)
+    if start_idx >= n:
+        return start_idx
+    m_open = re.match(r"^ {0,3}\[", lines[start_idx])
+    if m_open is None:
+        return start_idx
 
-    見出しテキストの部分一致は check_headings.py の find_missing と同じ寛容さ。節範囲は
-    「見出し行の次行」から「次に現れる同レベル以下（=同じか浅い階層）の見出しの直前」
-    まで。節が無ければ None を返す（fail-open のトリガ＝user-story 等はここで skipped）。
+    idx = start_idx
+    pos = m_open.end()
+    label_chars = []
+    closed_label = False
+    while idx < n:
+        ln = lines[idx]
+        if idx > start_idx and not ln.strip():
+            return start_idx
+        while pos < len(ln):
+            ch = ln[pos]
+            if ch == "\\" and pos + 1 < len(ln):
+                label_chars.append(ln[pos : pos + 2])
+                pos += 2
+                continue
+            if ch == "[":
+                return start_idx
+            if ch == "]":
+                closed_label = True
+                pos += 1
+                break
+            label_chars.append(ch)
+            pos += 1
+        if closed_label:
+            break
+        label_chars.append("\n")
+        idx += 1
+        pos = 0
+    if not closed_label or not "".join(label_chars).strip():
+        return start_idx
+
+    ln = lines[idx]
+    if pos >= len(ln) or ln[pos] != ":":
+        return start_idx
+    pos += 1
+
+    while pos < len(ln) and ln[pos] in (" ", "\t"):
+        pos += 1
+    if pos >= len(ln):
+        idx += 1
+        if idx >= n or not lines[idx].strip():
+            return start_idx
+        ln = lines[idx]
+        pos = 0
+        while pos < len(ln) and ln[pos] in (" ", "\t"):
+            pos += 1
+    if pos >= len(ln):
+        return start_idx
+
+    if ln[pos] == "<":
+        pos += 1
+        closed_dest = False
+        while pos < len(ln):
+            ch = ln[pos]
+            if ch == "\\" and pos + 1 < len(ln):
+                pos += 2
+                continue
+            if ch == "<":
+                return start_idx
+            if ch == ">":
+                closed_dest = True
+                pos += 1
+                break
+            pos += 1
+        if not closed_dest:
+            return start_idx
+    else:
+        dest_start = pos
+        paren_depth = 0
+        while pos < len(ln):
+            ch = ln[pos]
+            if ch in (" ", "\t") or ord(ch) < 0x20 or ord(ch) == 0x7F:
+                break
+            if ch == "\\" and pos + 1 < len(ln):
+                pos += 2
+                continue
+            if ch == "(":
+                paren_depth += 1
+                if paren_depth > 32:
+                    return start_idx
+            elif ch == ")":
+                if paren_depth == 0:
+                    return start_idx
+                paren_depth -= 1
+            pos += 1
+        if pos == dest_start or paren_depth != 0:
+            return start_idx
+
+    dest_line_idx = idx
+    ws_before_title = 0
+    while pos < len(ln) and ln[pos] in (" ", "\t"):
+        pos += 1
+        ws_before_title += 1
+
+    def _try_consume_title(t_idx, t_pos):
+        t_ln = lines[t_idx]
+        if t_pos >= len(t_ln) or t_ln[t_pos] not in ('"', "'", "("):
+            return None
+        closer = ")" if t_ln[t_pos] == "(" else t_ln[t_pos]
+        t_pos += 1
+        while t_idx < n:
+            cur = lines[t_idx]
+            if t_idx > dest_line_idx and not cur.strip():
+                return None
+            while t_pos < len(cur):
+                ch = cur[t_pos]
+                if ch == "\\" and t_pos + 1 < len(cur):
+                    t_pos += 2
+                    continue
+                if closer == ")" and ch == "(":
+                    return None
+                if ch == closer:
+                    t_pos += 1
+                    if cur[t_pos:].strip(" \t") != "":
+                        return None
+                    return t_idx + 1
+                t_pos += 1
+            t_idx += 1
+            t_pos = 0
+        return None
+
+    if pos < len(ln):
+        if ws_before_title == 0:
+            return start_idx
+        after_title = _try_consume_title(idx, pos)
+        return start_idx if after_title is None else after_title
+
+    next_idx = dest_line_idx + 1
+    if next_idx < n and lines[next_idx].strip():
+        nl = lines[next_idx]
+        npos = 0
+        while npos < len(nl) and nl[npos] in (" ", "\t"):
+            npos += 1
+        after_title = _try_consume_title(next_idx, npos)
+        if after_title is not None:
+            return after_title
+    return next_idx
+
+
+def find_traceability_section(md_text):
+    """「トレーサビリティ」を含む見出しから次の同レベル以上の見出しまでを返す。
+
+    見出しテキストの部分一致は check_headings.py の find_missing と同じ寛容さ。CommonMark
+    §4.2 の空本文 ATX 見出し（`##`）および §4.3 の Setext 見出し（`===` / `---`）でも
+    節の開始・終了を認識し、参照定義やGFM表本体直後の水平線 `---` をSetext見出しと誤認しない。
+    節が無ければ None を返す（fail-open のトリガ）。
 
     返り値: (lines, start_lineno) の組。lines は節内の行リスト、start_lineno は節内
     先頭行の元テキスト上の1始まり行番号（orphans の行番号目安に使う）。
     """
     lines = md_text.split("\n")
+    n = len(lines)
     section_level = None
     start_idx = None
-    for i, line in enumerate(lines):
-        m = _HEADING_RE.match(line)
-        if m is None:
+    in_paragraph = False
+    para_start_idx = 0
+    i = 0
+    while i < n:
+        line = lines[i]
+        if in_paragraph:
+            m_setext = _SETEXT_UNDERLINE_RE.match(line)
+            if m_setext is not None:
+                level = 1 if m_setext.group(1)[0] == "=" else 2
+                title = " ".join(ln.strip() for ln in lines[para_start_idx:i]).strip()
+                in_paragraph = False
+                if section_level is None:
+                    if level >= 2 and any(kw in title.lower() for kw in _TRACE_SECTION_KEYWORDS):
+                        section_level = level
+                        start_idx = i + 1
+                elif level <= section_level:
+                    return lines[start_idx:para_start_idx], start_idx + 1
+                i += 1
+                continue
+
+        if not line.strip():
+            in_paragraph = False
+            i += 1
             continue
-        level = len(m.group(1))
-        title = m.group(2)
-        if section_level is None:
-            # まだ節に入っていない: トレーサビリティ見出しを探す（日英対応）
-            lower_title = title.lower()
-            if any(kw in lower_title for kw in _TRACE_SECTION_KEYWORDS):
-                section_level = level
-                start_idx = i + 1  # 見出し行の次行から節本体
-        else:
-            # 節に入っている: 同レベル以上（浅いか同じ）の見出しで節終了
-            if level <= section_level:
-                return lines[start_idx:i], start_idx + 1  # 1始まり行番号
+
+        m = _HEADING_RE.match(line)
+        if m is not None:
+            in_paragraph = False
+            level = len(m.group(1))
+            raw_title = (m.group(2) or "").strip()
+            title = re.sub(r"(?:^|[ \t]+)#+[ \t]*$", "", raw_title).strip()
+            if section_level is None:
+                # まだ節に入っていない: H2〜H6 のトレーサビリティ見出しを探す（日英対応）
+                if level >= 2 and any(kw in title.lower() for kw in _TRACE_SECTION_KEYWORDS):
+                    section_level = level
+                    start_idx = i + 1  # 見出し行の次行から節本体
+            else:
+                # 節に入っている: 同レベル以上（浅いか同じ）の見出しで節終了
+                if level <= section_level:
+                    return lines[start_idx:i], start_idx + 1  # 1始まり行番号
+            i += 1
+            continue
+
+        # GFM 表本体は丸ごと消費し、表直後の水平線 `---` を Setext 見出しと誤認しない
+        if "|" in line and i + 1 < n and _is_gfm_delimiter_row(lines[i + 1], len(_split_row(line))):
+            in_paragraph = False
+            j = i + 2
+            while j < n and not _is_gfm_table_break_line(lines[j]):
+                j += 1
+            i = j
+            continue
+
+        if _GFM_TABLE_BREAK_RE.match(line):
+            in_paragraph = False
+            i += 1
+            continue
+
+        # 段落開始位置のリンク参照定義（単一行・複数行）は段落候補にせず消費する
+        if not in_paragraph:
+            ref_next = _consume_md_link_ref_def(lines, i)
+            if ref_next > i:
+                i = ref_next
+                continue
+            in_paragraph = True
+            para_start_idx = i
+        i += 1
+
     if section_level is None:
         return None
     # 節が文書末尾まで続く場合
     return lines[start_idx:], start_idx + 1
 
 
+def _is_gfm_delimiter_row(line, expected_cols):
+    """GFM §4.10 に従い、ヘッダ直後の区切り行（各セル1個以上のハイフンかつ列数一致）かを判定する。"""
+    if "|" not in line or expected_cols <= 0:
+        return False
+    cells = _split_row(line)
+    if len(cells) != expected_cols:
+        return False
+    return all(bool(_DELIMITER_CELL_RE.fullmatch(c)) for c in cells)
+
+
+def _is_gfm_table_break_line(line):
+    """GFM §4.10 に従い、空行または別ブロック構造の開始で表本体が終了するかを判定する。"""
+    return (not line.strip()) or bool(_GFM_TABLE_BREAK_RE.match(line))
+
+
 def extract_tables(section_lines):
     """節内の markdown 表を抽出して [(header_cells, rows)] のリストで返す。
 
-    表の検出規約（既存チェッカーと整合的にシンプルに保つ）:
-      - 「`|` を含む行」+「直後が区切り行（`|---|---|`）」のペアで表開始を確定する。
-      - 以降 `|` を含む連続行をデータ行として取り込み、`|` を含まない行で表終了。
+    表の検出規約（GFM §4.10 準拠）:
+      - 「`|` を含む行」+「直後が区切り行（列数一致・各セル `:?-+:?`）」で表開始を確定する。
+      - 表本体は空行または別ブロック構造の開始まで継続し、途中の空セル行やハイフン行で打ち切らない。
     rows の各要素は (cells, lineno) の組。lineno は section_lines 内での1始まりオフセット
     （呼び出し側が節先頭行番号を足して元テキスト行番号に直す）。
     header_cells / cells はパイプで分割しトリムしたセル文字列のリスト。
@@ -111,72 +366,93 @@ def extract_tables(section_lines):
     i = 0
     while i < n:
         line = section_lines[i]
-        # ヘッダ候補: パイプを含む行で、次行が区切り行
-        if "|" in line and i + 1 < n and _SEPARATOR_RE.match(section_lines[i + 1]):
+        # ヘッダ候補: パイプを含む行で、次行が列数一致の区切り行
+        if "|" in line and i + 1 < n:
             header = _split_row(line)
-            rows = []
-            j = i + 2  # 区切り行の次からデータ行
-            while j < n and "|" in section_lines[j]:
-                # 区切り行が表の途中に再出現することは想定しないが、出たらデータ扱いせず終了
-                if _SEPARATOR_RE.match(section_lines[j]):
-                    break
-                rows.append((_split_row(section_lines[j]), j + 1))  # 1始まりオフセット
-                j += 1
-            tables.append((header, rows))
-            i = j
-        else:
-            i += 1
+            if _is_gfm_delimiter_row(section_lines[i + 1], len(header)):
+                rows = []
+                j = i + 2  # 区切り行の次からデータ行
+                while j < n and not _is_gfm_table_break_line(section_lines[j]):
+                    rows.append((_split_row(section_lines[j]), j + 1))  # 1始まりオフセット
+                    j += 1
+                tables.append((header, rows))
+                i = j
+                continue
+        i += 1
     return tables
 
 
 def _split_row(line):
-    """markdown 表の1行をセル文字列のリストに分割する（エスケープ済み \\| と外枠省略表に対応）。"""
+    """markdown 表の1行をセル文字列のリストに分割する（GFM §4.10 左右独立外枠パイプ・エスケープ \\| 対応）。"""
     stripped = line.strip()
-    parts = re.split(r'(?<!\\)\|', stripped)
-    has_leading = stripped.startswith("|")
-    if has_leading and parts:
+    parts = []
+    buf = []
+    i = 0
+    n = len(stripped)
+    while i < n:
+        ch = stripped[i]
+        if ch == "\\" and i + 1 < n and stripped[i + 1] == "\\":
+            buf.append("\\\\")
+            i += 2
+            continue
+        if ch == "\\" and i + 1 < n and stripped[i + 1] == "|":
+            buf.append("|")
+            i += 2
+            continue
+        if ch == "|":
+            parts.append("".join(buf))
+            buf = []
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    parts.append("".join(buf))
+
+    if stripped.startswith("|") and parts:
         parts = parts[1:]
-    # 外枠パイプあり表（行頭 | あり）のときだけ末尾の | を外枠として除く
-    if has_leading and stripped.endswith("|") and not stripped.endswith(r"\|") and parts:
-        parts = parts[:-1]
-    return [p.strip().replace(r"\|", "|") for p in parts]
+    # 末尾パイプが非エスケープ（直前の連続バックスラッシュが偶数個）なら左端パイプ有無によらず外枠として除去する
+    if stripped.endswith("|") and parts:
+        bs = 0
+        k = n - 2
+        while k >= 0 and stripped[k] == "\\":
+            bs += 1
+            k -= 1
+        if bs % 2 == 0:
+            parts = parts[:-1]
+    return [p.strip() for p in parts]
 
 
-def select_id_column(header):
-    """ヘッダ行から「対応要件 ID（トレース対象）」列のインデックスを選ぶ。
+def resolve_id_column(header):
+    """ヘッダ行から「対応要件 ID（トレース対象）」列のインデックスと曖昧候補一覧を返す。
 
-    ヒューリスティック（誤爆回避 = fail-open のため厳格に絞る）:
-      1. 第1列は常に設計要素名（主語: 画面名/エンティティ/ケース ID/要件 ID/アーキ判断/
-         本書の NFR/本書の方針）であり ID 列にしない。実レシピ9種すべてで第1列は主語。
-      2. 第2列以降で、ヘッダに「対応」を含む列を最優先で選ぶ。これは external/architecture/
-         nonfunctional/operations/data-design（基本・詳細）/test-case-spec 主表の
-         トレース列見出し（対応要件 ID／対応要件・NFR ID／対応 SRS NFR ID／要件 ID／
-         対応要件 ID／NFR ID）すべてを覆う。
-      3. 「対応」列が無ければ「上位要求」を含む列を選ぶ。これは srs のトレース列
-         「上位要求 ID」を覆う（srs は第1列が「要件 ID」＝主語で罠になるため、ここで
-         第1列を除外していることが効く）。
-      4. いずれも無ければ None を返す（同定不可＝skipped）。test-case-spec の逆引き表
-         （要件 ID｜検証するケース ID｜カバレッジ）は「対応」「上位要求」を含まないため
-         ここで弾かれ、「（なし）」を空セルと誤認しない（S-1 false-positive 回避）。
-
-    複数候補があれば最初に見つかった「対応」列を採る（実レシピでは対応列は高々1つ）。
+    第1列は常に主語として除外し、第2列以降から説明列・コード参照列を除いたうえで
+    3段優先順（既知の要求ID系見出し > 汎用「対応」 > 汎用「requirement」）で評価する。
+    同一優先グループ内に複数候補が残った場合は先頭列を採用せず、(None, 候補列名一覧)
+    を返して呼び出し側で ambiguous_id_column（fail-open）として扱う。
     """
-    # 第1列（主語）は除外して 1 以降を走査する（不変条件: 設計要素名は ID 列でない）
-    for group_idx, group in enumerate(_ID_COL_PRIORITY_GROUPS):
+    for group in _ID_COL_PRIORITY_GROUPS:
         candidates = []
         for idx in range(1, len(header)):
-            lower_col = header[idx].lower()
+            lower_col = re.sub(r"\s+", " ", header[idx].strip()).lower()
             if any(bad in lower_col for bad in _NON_ID_COL_KEYWORDS):
                 continue
             if any(kw in lower_col for kw in group):
                 candidates.append(idx)
         if not candidates:
             continue
-        # 曖昧な汎用 "requirement" グループのみ複数候補時に fail-open で skipped
-        if group_idx == len(_ID_COL_PRIORITY_GROUPS) - 1 and len(candidates) > 1:
-            return None
-        return candidates[0]
-    return None
+        if len(candidates) > 1:
+            return None, [header[idx] for idx in candidates]
+        return candidates[0], []
+    return None, []
+
+
+def select_id_column(header):
+    """ヘッダ行から「対応要件 ID（トレース対象）」列のインデックスを選ぶ。
+
+    一意同定できない場合（候補なし・同一優先グループ内の複数候補衝突）は None を返す。
+    """
+    col_idx, _ = resolve_id_column(header)
+    return col_idx
 
 
 def is_empty_cell(cell):
@@ -189,48 +465,53 @@ def is_empty_cell(cell):
     return cell.strip().lower() in _EMPTY_TOKENS
 
 
-def find_orphans(tables, section_start_lineno):
-    """表群から孤立設計要素（ID 列が空セルの行）を抽出する。
-
-    各表でヘッダから ID 列を同定し、同定できた表のデータ行を走査する。ID 列のセルが
-    空欄なら孤立設計要素として element（第1列＝設計要素名）と line（元テキスト1始まり
-    行番号目安）を記録する。第1列だけを見出し継続等で空にした行の誤爆を避けるため、
-    判定は ID 列セルのみで行う（第1列の空は無視）。
-
-    返り値: (orphans, identified) の組。
-      orphans: [{"element": str, "line": int}]
-      identified: ID 列を同定できた表が1つでもあれば True（False なら呼び出し側で skipped）
-    """
+def _scan_tables(tables, section_start_lineno):
+    """表群を走査して (orphans, identified, ambiguous_columns) を返す。"""
     orphans = []
     identified = False
+    ambiguous_columns = []
     for header, rows in tables:
-        id_col = select_id_column(header)
+        id_col, ambiguous = resolve_id_column(header)
+        if ambiguous:
+            ambiguous_columns.extend(ambiguous)
+            continue
         if id_col is None:
             continue  # ID 列を同定できない表は対象外（fail-open）
         identified = True
         for cells, offset in rows:
-            # 列数が ID 列に満たない不揃い行は判定不能としてスキップ（誤爆回避）
-            if id_col >= len(cells):
-                continue
-            if is_empty_cell(cells[id_col]):
+            # GFM §4.10: データ行の列数がヘッダより少ない場合は末尾セルを空セルとして補完する
+            cell_val = cells[id_col] if id_col < len(cells) else ""
+            if is_empty_cell(cell_val):
                 # 第1列を設計要素名として記録（無ければ空文字）
                 element = cells[0] if cells else ""
                 orphans.append({
                     "element": element,
                     "line": section_start_lineno + offset - 1,
                 })
+    dedup_ambiguous = list(dict.fromkeys(ambiguous_columns))
+    return orphans, identified, dedup_ambiguous
+
+
+def find_orphans(tables, section_start_lineno):
+    """表群から孤立設計要素（ID 列が空セルの行）を抽出する。
+
+    返り値: (orphans, identified) の組。
+      orphans: [{"element": str, "line": int}]
+      identified: ID 列を同定できた表が1つでもあれば True（False なら呼び出し側で skipped）
+    """
+    orphans, identified, _ = _scan_tables(tables, section_start_lineno)
     return orphans, identified
 
 
 def check(md_path, doc_type):
     """md_path のトレーサビリティ表を検査し、結果辞書を返す。
 
-    total fail-open: ファイル読み込み不能・節なし・表なし・ID 列同定不可のいずれでも
-    status=skipped を返す（exit 0）。孤立設計要素（空セル）検出時のみ status=deviation
-    （exit 1）。それ以外は pass。
+    total fail-open: ファイル読み込み不能・節なし・表なし・ID 列同定不可・同一優先
+    グループ内の複数候補衝突のいずれでも status=skipped を返す（exit 0）。孤立設計要素
+    （空セル）検出時のみ status=deviation（exit 1）。それ以外は pass。
     """
     try:
-        text = Path(md_path).read_text(encoding="utf-8")
+        text = Path(md_path).read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError) as e:
         return {"doc_type": doc_type, "status": "skipped",
                 "reason": f"read error: {e} (fail-open)", "orphans": []}
@@ -249,14 +530,22 @@ def check(md_path, doc_type):
         return {"doc_type": doc_type, "status": "skipped",
                 "reason": "no table in traceability section (fail-open)", "orphans": []}
 
-    orphans, identified = find_orphans(tables, section_start_lineno)
+    orphans, identified, ambiguous_columns = _scan_tables(tables, section_start_lineno)
+    if orphans:
+        return {"doc_type": doc_type, "status": "deviation", "orphans": orphans}
+    if ambiguous_columns:
+        return {
+            "doc_type": doc_type,
+            "status": "skipped",
+            "reason": "ambiguous_id_column",
+            "candidates": ambiguous_columns,
+            "orphans": [],
+        }
     if not identified:
         return {"doc_type": doc_type, "status": "skipped",
                 "reason": "id column not identifiable (fail-open)", "orphans": []}
 
-    return {"doc_type": doc_type,
-            "status": "deviation" if orphans else "pass",
-            "orphans": orphans}
+    return {"doc_type": doc_type, "status": "pass", "orphans": []}
 
 
 def main(argv):

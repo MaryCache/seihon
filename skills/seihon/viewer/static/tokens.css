@@ -1,0 +1,193 @@
+/* seihon v2 ローカル閲覧アプリ — デザイントークン（DESIGN.md 唯一の参照元）
+   tsuzuri 第3版「すりガラス」（OKLCH 色相240 積層カード・暖色光沢リム・紫寄り透過影）を継承し、
+   seihon の Precision Accent・退避履歴専用アンバー・ダーク極性切替を統合する。 */
+
+:root {
+  /* 色相基準と 4 段スケール */
+  --g-h: 240;
+  --light-h: 85;
+  --fs-1: 11px;
+  --fs-2: 13px;
+  --fs-3: 15px;
+  --fs-4: 18px;
+  --r-1: 6px;
+  --r-2: 10px;
+  --r-3: 14px;
+  --r-4: 20px;
+  --r-pill: 999px;
+  --overlap: 18px;
+
+  /* 書体（外部 CDN なしの完全オフライン OS 標準書体） */
+  --font-ui: "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "BIZ UDPGothic", "Meiryo", "Noto Sans CJK JP", "Noto Sans JP", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", "BIZ UDGothic", monospace;
+
+  /* ライト既定: tsuzuri すりガラス OKLCH 階層面（純白・純黒を禁止） */
+  --g-bg: oklch(0.881 0.019 var(--g-h));
+  --g-detail: oklch(0.918 0.020 243);
+  --g-side: oklch(0.923 0.019 236);
+  --g-row: oklch(0.947 0.013 241);
+  --g-card: oklch(0.957 0.012 var(--g-h));
+  --g-rail: oklch(0.972 0.012 var(--g-h));
+  --g-paper: oklch(0.981 0.006 255);
+  --g-input: oklch(0.962 0.010 244);
+  --chip: oklch(0.892 0.022 235);
+
+  /* インク・差し色（実 sRGB 合成で本文 4.5:1 以上・UI 境界 3:1 以上） */
+  --ink: oklch(0.22 0.025 260);
+  --ink-sub: oklch(0.45 0.028 248);
+  --icon: oklch(0.30 0.030 256);
+  --navy: oklch(0.292 0.044 267);
+  --accent: oklch(0.46 0.125 242);
+  --accent-soft: oklch(0.935 0.028 240);
+  --focus: oklch(0.42 0.130 244);
+  --line-subtle: oklch(0.84 0.016 248 / .65);
+  --line-strong: oklch(0.62 0.028 248 / .70);
+  --table-line: oklch(0.86 0.014 250);
+  --table-head-line: oklch(0.76 0.020 250);
+
+  /* old/ 退避履歴の識別色（tsuzuri の黄土点＋暗黄土字に統一し、青いガラス面を黄色く濁らせない） */
+  --retired-dot: oklch(0.72 0.085 78);
+  --retired-ink: oklch(0.45 0.095 72);
+  --retired-border: oklch(0.58 0.090 76);
+  --retired-surface: var(--g-card);
+  --retired-card: var(--g-paper);
+
+  /* 状態色（追跡状態・警告） */
+  --ok-ink: oklch(0.41 0.105 158);
+  --ok-border: oklch(0.54 0.100 158);
+  --warn-ink: oklch(0.43 0.110 64);
+  --code-bg: oklch(0.942 0.014 246 / .82);
+  --code-border: transparent;
+
+  /* 光と影の物理（暖色ハイライトは sRGB 内クランプ、影は紫寄り透過） */
+  --light: oklch(0.985 0.010 var(--light-h));
+  --shade-near: 0.46 0.13 275;
+  --shade-far: 0.52 0.07 252;
+  --edge: inset 0 0 0 1px oklch(0.985 0.010 var(--light-h) / .78);
+  --rim:
+    inset 0 1px 0 oklch(0.985 0.010 var(--light-h) / .95),
+    inset 1px 0 0 oklch(0.985 0.010 var(--light-h) / .82),
+    inset 1px 1px 3px oklch(0.985 0.010 var(--light-h) / .42),
+    inset 0 -1px 0 oklch(var(--shade-near) / .14),
+    inset -1px 0 0 oklch(var(--shade-near) / .11);
+  --contact:
+    0 0 0 1px oklch(var(--shade-near) / .09),
+    0 1px 6px oklch(var(--shade-near) / .12);
+  --lift:
+    0 1px 2px oklch(var(--shade-near) / .14),
+    0 8px 22px oklch(var(--shade-far) / .16);
+  --panel:
+    0 1px 2px oklch(var(--shade-near) / .10),
+    0 14px 36px oklch(var(--shade-far) / .14);
+  --stack-shadow:
+    -2px 0 4px -2px oklch(var(--shade-near) / .22),
+    -10px 0 22px -10px oklch(var(--shade-far) / .28);
+
+  /* 軽量 CSS 光沢グラデーション（backdrop-filter を使わず 60fps を維持） */
+  --sheen-glass: linear-gradient(
+    142deg,
+    oklch(0.985 0.010 var(--light-h) / .44) 0%,
+    oklch(0.985 0.010 var(--light-h) / .08) 38%,
+    oklch(var(--shade-far) / .06) 100%
+  );
+  --ground-bg:
+    radial-gradient(760px 560px at 0% 0%, oklch(0.955 0.03 var(--light-h) / .65), transparent 70%),
+    radial-gradient(1000px 700px at 0% 0%, oklch(0.94 0.009 244 / .88), transparent 65%),
+    linear-gradient(150deg, oklch(0.915 0.018 244), oklch(0.881 0.025 246) 50%, oklch(0.818 0.038 258));
+  --paper-glow: radial-gradient(360px 200px at 0% 0%, oklch(0.975 0.012 var(--light-h) / .30), transparent 65%);
+  --scroll-thumb: oklch(0.50 0.030 248 / .48);
+  --scroll-thumb-hover: oklch(0.42 0.036 248 / .72);
+
+  /* ブランドロゴ色（DESIGN.md 確定値・無改変） */
+  --logo-frame: #161B26;
+  --logo-datum: #0E6BA8;
+
+  /* 動き */
+  --spring: cubic-bezier(0.22, 1.08, 0.36, 1);
+  --dur-fast: 150ms;
+  --dur-base: 260ms;
+}
+
+/* ダーク極性切替: 同一色相帯（h=240..250）を手前ほど明度を上げる多層面へ反転 */
+[data-theme="dark"] {
+  --g-bg: oklch(0.155 0.018 248);
+  --g-detail: oklch(0.196 0.019 246);
+  --g-side: oklch(0.196 0.018 244);
+  --g-paper: oklch(0.238 0.015 250);
+  --g-rail: oklch(0.254 0.018 244);
+  --g-row: oklch(0.268 0.018 244);
+  --g-card: oklch(0.284 0.018 244);
+  --g-input: oklch(0.180 0.018 248);
+  --chip: oklch(0.292 0.022 246);
+
+  --ink: oklch(0.93 0.012 250);
+  --ink-sub: oklch(0.79 0.016 248);
+  --icon: oklch(0.87 0.015 248);
+  --navy: oklch(0.70 0.125 238);
+  --accent: oklch(0.75 0.125 238);
+  --accent-soft: oklch(0.30 0.042 242);
+  --focus: oklch(0.78 0.135 236);
+  --line-subtle: oklch(0.42 0.020 246 / .55);
+  --line-strong: oklch(0.62 0.024 246 / .72);
+  --table-line: oklch(0.35 0.018 248);
+  --table-head-line: oklch(0.46 0.022 248);
+
+  --retired-dot: oklch(0.76 0.095 80);
+  --retired-ink: oklch(0.82 0.090 80);
+  --retired-border: oklch(0.72 0.095 78);
+  --retired-surface: var(--g-card);
+  --retired-card: var(--g-row);
+
+  --ok-ink: oklch(0.78 0.110 158);
+  --ok-border: oklch(0.68 0.105 158);
+  --warn-ink: oklch(0.84 0.110 78);
+  --code-bg: oklch(0.188 0.016 250);
+  --code-border: transparent;
+
+  --light: oklch(0.95 0.010 245);
+  --shade-near: 0.08 0.03 265;
+  --shade-far: 0.06 0.025 258;
+  --edge: inset 0 0 0 1px oklch(0.82 0.024 244 / .24);
+  --rim:
+    inset 0 1px 0 oklch(0.86 0.024 240 / .32),
+    inset 1px 0 0 oklch(0.86 0.024 240 / .26),
+    inset 1px 1px 4px oklch(0.80 0.022 240 / .12),
+    inset 0 -1px 0 oklch(0.05 0.025 265 / .52),
+    inset -1px 0 0 oklch(0.05 0.025 265 / .44);
+  --contact:
+    0 0 0 1px oklch(0.05 0.025 265 / .55),
+    0 2px 10px oklch(0.05 0.025 265 / .48);
+  --lift:
+    0 2px 6px oklch(0.05 0.025 265 / .48),
+    0 12px 28px oklch(0.04 0.022 260 / .54);
+  --panel:
+    0 2px 6px oklch(0.05 0.025 265 / .42),
+    0 16px 40px oklch(0.04 0.022 260 / .56);
+  --stack-shadow:
+    -3px 0 8px -2px oklch(0.04 0.025 265 / .64),
+    -14px 0 30px -10px oklch(0.03 0.022 260 / .72);
+
+  --sheen-glass: linear-gradient(
+    142deg,
+    oklch(0.78 0.022 240 / .13) 0%,
+    oklch(0.78 0.022 240 / .03) 38%,
+    oklch(0.04 0.022 262 / .20) 100%
+  );
+  --ground-bg:
+    radial-gradient(760px 560px at 0% 0%, oklch(0.24 0.024 240 / .55), transparent 70%),
+    linear-gradient(150deg, oklch(0.185 0.020 246), oklch(0.155 0.018 250) 55%, oklch(0.130 0.022 262));
+  --paper-glow: radial-gradient(360px 200px at 0% 0%, oklch(0.36 0.022 240 / .22), transparent 65%);
+  --scroll-thumb: oklch(0.72 0.022 246 / .44);
+  --scroll-thumb-hover: oklch(0.80 0.026 246 / .68);
+
+  --logo-frame: #E2E7F0;
+  --logo-datum: #4EA8DE;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root,
+  [data-theme="dark"] {
+    --dur-fast: 0ms;
+    --dur-base: 0ms;
+  }
+}

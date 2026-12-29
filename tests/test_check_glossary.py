@@ -147,3 +147,57 @@ def test_glossary_multi_section_context_isolation_and_inline_masking(tmp_path):
     assert ctx_result["hits"] == [{"avoid": "顧客", "canonical": "会員", "line": 5}]
 
 
+def test_glossary_context_exact_token_match_and_check_doc_forwarding(tmp_path):
+    """--context 公開 が 非公開 コンテキストに部分一致誤爆せず、check_doc/seihon_cli からも転送される。"""
+    import check_doc
+    import seihon_cli
+
+    glossary = tmp_path / "glossary.md"
+    glossary.write_text(
+        "# 用語集\n\n"
+        "## 用語定義\n\n"
+        "| 正名 | コンテキスト | 非推奨の同義語 |\n"
+        "|---|---|---|\n"
+        "| 公開記事 | 公開 / 外部 | 投稿 |\n"
+        "| 内部メモ | 非公開 | 備忘録 |\n",
+        encoding="utf-8",
+    )
+    target = tmp_path / "srs.md"
+    target.write_text(
+        "# 要件定義書\n\n"
+        "## 機能要件\n\n"
+        "備忘録を残す。\n\n"
+        "## 非機能要件\n\n"
+        "性能基準。\n\n"
+        "## 制約条件\n\n"
+        "特になし。\n\n"
+        "## トレーサビリティ\n\n"
+        "| 要件ID | 出典 |\n"
+        "|---|---|\n"
+        "| REQ-01 | 業務要件 |\n",
+        encoding="utf-8",
+    )
+    # 「公開」指定では「非公開」行の「備忘録」が適用されない
+    res_pub = cg.check(str(target), str(glossary), context="公開")
+    assert res_pub["status"] == "pass"
+    assert res_pub["hits"] == []
+
+    # 「非公開」指定では「備忘録」が検出される
+    res_priv = cg.check(str(target), str(glossary), context="非公開")
+    assert res_priv["status"] == "deviation"
+    assert res_priv["hits"] == [{"avoid": "備忘録", "canonical": "内部メモ", "line": 5}]
+
+    # check_doc.py と seihon_cli.py の --context 転送を確認
+    assert check_doc.main([str(target), "srs", "--glossary", str(glossary), "--context", "公開"]) == 0
+    assert check_doc.main([str(target), "srs", "--glossary", str(glossary), "--context", "非公開"]) == 1
+    assert seihon_cli.main(["check", str(target), "srs", "--glossary", str(glossary), "--context", "公開"]) == 0
+    assert seihon_cli.main(["check", str(target), "srs", "--glossary", str(glossary), "--context", "非公開"]) == 1
+
+
+def test_skill_md_within_8000_byte_budget():
+    """配布用 SKILL.md が Codex 等でも安全に読まれる 8,000 bytes 上限内に収まる。"""
+    skill_md = Path(__file__).resolve().parents[1] / "skills" / "seihon" / "SKILL.md"
+    assert skill_md.stat().st_size <= 8000
+
+
+

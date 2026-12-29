@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 VOCAB_DIR = Path(__file__).resolve().parent / "vocab"
+_SAFE_DOC_TYPE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 
 # コードフェンス除去用。DOTALL で複数行対応。
 # 既知の限界: 未閉鎖フェンス・`~~~` チルダフェンス・インライン単一バッククォート・
@@ -34,10 +35,16 @@ def load_vocab(doc_type):
 
     JSONDecodeError は呼び出し元の check() でキャッチする（fail-open）。
     """
-    path = VOCAB_DIR / f"{doc_type}.json"
-    if not path.exists():
+    if not isinstance(doc_type, str) or not _SAFE_DOC_TYPE_RE.match(doc_type):
         return None
-    return json.loads(path.read_text(encoding="utf-8"))
+    vocab_root = VOCAB_DIR.resolve()
+    path = (vocab_root / f"{doc_type}.json").resolve()
+    if not path.is_relative_to(vocab_root) or path.is_symlink() or not path.is_file():
+        return None
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(data, dict):
+        raise ValueError(f"vocab root must be JSON object: {doc_type}")
+    return data
 
 
 def find_hits(prose, forbidden):
@@ -75,7 +82,7 @@ def check(md_path, doc_type):
     """
     try:
         vocab = load_vocab(doc_type)
-    except json.JSONDecodeError as e:
+    except (json.JSONDecodeError, ValueError, OSError) as e:
         # 語彙 JSON が壊れていても crash させない（fail-open）
         return {"doc_type": doc_type, "status": "skipped",
                 "reason": f"invalid vocab json: {e} (fail-open)", "hits": []}
@@ -83,14 +90,18 @@ def check(md_path, doc_type):
         return {"doc_type": doc_type, "status": "skipped",
                 "reason": "no vocab definition (fail-open)", "hits": []}
     try:
-        text = Path(md_path).read_text(encoding="utf-8")
+        text = Path(md_path).read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError) as e:
         return {"doc_type": doc_type, "status": "skipped",
                 "reason": f"read error: {e} (fail-open)", "hits": []}
 
     # コードフェンス内の語は検査対象外（安全代替除外）
     prose = strip_code_blocks(text)
-    hits = find_hits(prose, vocab.get("forbidden", []))
+    forbidden = vocab.get("forbidden", [])
+    if not isinstance(forbidden, list):
+        return {"doc_type": doc_type, "status": "skipped",
+                "reason": "invalid vocab forbidden list (fail-open)", "hits": []}
+    hits = find_hits(prose, forbidden)
     return {"doc_type": doc_type, "status": "deviation" if hits else "pass",
             "hits": hits}
 
