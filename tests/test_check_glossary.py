@@ -200,4 +200,111 @@ def test_skill_md_within_8000_byte_budget():
     assert skill_md.stat().st_size <= 8000
 
 
+def test_glossary_symmetric_context_cases_1_to_8(tmp_path):
+    """対称な正名/非推奨ペアでの基本ケース1〜4・境界ケース5〜8を検証する。"""
+    import check_doc
+    import seihon_cli
+
+    glossary = tmp_path / "glossary.md"
+    glossary.write_text(
+        "# 用語集\n\n"
+        "## 用語定義\n\n"
+        "| 正名 | 非推奨の同義語 | コンテキスト |\n"
+        "|---|---|---|\n"
+        "| 横浜 | 神奈川 | 個人用カード |\n"
+        "| 神奈川 | 横浜 | 公開面 |\n",
+        encoding="utf-8",
+    )
+
+    # ケース1: 公開面 × 神奈川 -> pass
+    doc1 = tmp_path / "case1.md"
+    doc1.write_text("# テスト文書\n\n神奈川の天気は晴れです\n", encoding="utf-8")
+    res1 = cg.check(str(doc1), str(glossary), context="公開面")
+    assert res1["status"] == "pass"
+    assert res1["hits"] == []
+    assert cg.main(["check_glossary.py", str(doc1), "--glossary", str(glossary), "--context", "公開面"]) == 0
+
+    # ケース2: 公開面 × 横浜 -> deviation（行番号付き）
+    doc2 = tmp_path / "case2.md"
+    doc2.write_text("# テスト文書\n\n横浜の天気は晴れです\n", encoding="utf-8")
+    res2 = cg.check(str(doc2), str(glossary), context="公開面")
+    assert res2["status"] == "deviation"
+    assert res2["hits"] == [{"avoid": "横浜", "canonical": "神奈川", "line": 3}]
+    assert cg.main(["check_glossary.py", str(doc2), "--glossary", str(glossary), "--context", "公開面"]) == 1
+
+    # ケース3: 個人用カード × 横浜 -> pass
+    res3 = cg.check(str(doc2), str(glossary), context="個人用カード")
+    assert res3["status"] == "pass"
+    assert res3["hits"] == []
+    assert cg.main(["check_glossary.py", str(doc2), "--glossary", str(glossary), "--context", "個人用カード"]) == 0
+
+    # ケース4: 個人用カード × 神奈川 -> deviation（行番号付き）
+    res4 = cg.check(str(doc1), str(glossary), context="個人用カード")
+    assert res4["status"] == "deviation"
+    assert res4["hits"] == [{"avoid": "神奈川", "canonical": "横浜", "line": 3}]
+    assert cg.main(["check_glossary.py", str(doc1), "--glossary", str(glossary), "--context", "個人用カード"]) == 1
+
+    # ケース5: 非公開面行を追加しても、公開面指定では非公開面側の非推奨語を拾わない
+    glossary_c5 = tmp_path / "glossary_case5.md"
+    glossary_c5.write_text(
+        "# 用語集\n\n"
+        "## 用語定義\n\n"
+        "| 正名 | 非推奨の同義語 | コンテキスト |\n"
+        "|---|---|---|\n"
+        "| 横浜 | 神奈川 | 個人用カード |\n"
+        "| 神奈川 | 横浜 | 公開面 |\n"
+        "| 公開メモ | 内部メモ | 非公開面 |\n",
+        encoding="utf-8",
+    )
+    doc5 = tmp_path / "case5.md"
+    doc5.write_text("# テスト文書\n\n内部メモの天気は晴れです\n", encoding="utf-8")
+    res5 = cg.check(str(doc5), str(glossary_c5), context="公開面")
+    assert res5["status"] == "pass"
+    assert res5["hits"] == []
+    assert cg.main(["check_glossary.py", str(doc5), "--glossary", str(glossary_c5), "--context", "公開面"]) == 0
+
+    # ケース6: 未定義コンテキスト（公開面ん） -> fail-open で status="skipped"、exit 0
+    res6 = cg.check(str(doc1), str(glossary), context="公開面ん")
+    assert res6["status"] == "skipped"
+    assert res6["hits"] == []
+    assert cg.main(["check_glossary.py", str(doc1), "--glossary", str(glossary), "--context", "公開面ん"]) == 0
+
+    # ケース7: --context 未指定（全行対象・別行で正名定義された語は一律禁止から外れるため skipped）
+    doc7 = tmp_path / "case7.md"
+    doc7.write_text("# テスト文書\n\n横浜と神奈川の両方を含む行です\n", encoding="utf-8")
+    res7 = cg.check(str(doc7), str(glossary), context=None)
+    assert res7["status"] == "skipped"
+    assert res7["hits"] == []
+    assert cg.main(["check_glossary.py", str(doc7), "--glossary", str(glossary)]) == 0
+
+    # ケース8: 例外文脈でも機械判定は deviation として報告（例外判定は人間／ルーブリック側）
+    doc8 = tmp_path / "case8.md"
+    doc8.write_text("# テスト文書\n\n神奈川（横浜地点の予報）\n", encoding="utf-8")
+    res8 = cg.check(str(doc8), str(glossary), context="公開面")
+    assert res8["status"] == "deviation"
+    assert res8["hits"] == [{"avoid": "横浜", "canonical": "神奈川", "line": 3}]
+    assert cg.main(["check_glossary.py", str(doc8), "--glossary", str(glossary), "--context", "公開面"]) == 1
+
+    # check_doc.py / seihon_cli.py check の両経路でケース2とケース3の合否が反転する
+    srs_yokohama = tmp_path / "srs.md"
+    srs_yokohama.write_text(
+        "# 要件定義書\n\n"
+        "## 機能要件\n\n"
+        "横浜の天気は晴れです\n\n"
+        "## 非機能要件\n\n"
+        "性能基準。\n\n"
+        "## 制約条件\n\n"
+        "特になし。\n\n"
+        "## トレーサビリティ\n\n"
+        "| 要件ID | 出典 |\n"
+        "|---|---|\n"
+        "| REQ-01 | 業務要件 |\n",
+        encoding="utf-8",
+    )
+    assert check_doc.main([str(srs_yokohama), "srs", "--glossary", str(glossary), "--context", "公開面"]) == 1
+    assert check_doc.main([str(srs_yokohama), "srs", "--glossary", str(glossary), "--context", "個人用カード"]) == 0
+    assert seihon_cli.main(["check", str(srs_yokohama), "srs", "--glossary", str(glossary), "--context", "公開面"]) == 1
+    assert seihon_cli.main(["check", str(srs_yokohama), "srs", "--glossary", str(glossary), "--context", "個人用カード"]) == 0
+
+
 
